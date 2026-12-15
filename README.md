@@ -35,7 +35,6 @@ Prebuilt binaries live in [`release/`](release/):
 | File | Description |
 | --- | --- |
 | `AirBridge.exe` | Windows desktop app (framework-dependent, needs .NET 8) |
-| `AirBridge-Standalone.exe` | Windows desktop app with the .NET 8 runtime bundled |
 | `app-debug.apk` | Android app, signed with the debug key (installable for testing) |
 
 The Windows app and the Android app must be on the same Wi-Fi network or the same hotspot.
