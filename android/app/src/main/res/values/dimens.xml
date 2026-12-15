@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Compact screens (< 360dp) -->
+    <dimen name="page_padding">12dp</dimen>
+    <dimen name="card_radius">20dp</dimen>
+    <dimen name="card_padding">14dp</dimen>
+    <dimen name="card_gap">12dp</dimen>
+    <dimen name="header_title_size">20sp</dimen>
+    <dimen name="qr_size">146dp</dimen>
+    <dimen name="content_max_width">720dp</dimen>
+</resources>

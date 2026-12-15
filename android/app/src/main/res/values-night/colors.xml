@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The AirBridge canvas is dark in every system theme; night values match day. -->
+    <color name="brand_primary">#FF3B30</color>
+    <color name="brand_on_primary">#FFFFFF</color>
+    <color name="brand_primary_container">#1F1F24</color>
+    <color name="brand_on_primary_container">#F2F2F5</color>
+    <color name="brand_secondary">#FF3B30</color>
+    <color name="brand_secondary_container">#1F1F24</color>
+
+    <color name="canvas">#0B0B0D</color>
+    <color name="card_bg">#151518</color>
+    <color name="card_stroke">#26262B</color>
+    <color name="nested_bg">#0E0E11</color>
+    <color name="nested_stroke">#232328</color>
+    <color name="text_primary">#F2F2F5</color>
+    <color name="text_secondary">#A7A7B0</color>
+    <color name="text_muted">#6E6E73</color>
+    <color name="accent_red">#FF3B30</color>
+    <color name="cta_fill">#FFFFFF</color>
+    <color name="cta_text">#0B0B0D</color>
+    <color name="track_off">#1F1F24</color>
+    <color name="track_off_stroke">#3A3A42</color>
+
+    <color name="success">#34D399</color>
+    <color name="success_bg">#10281D</color>
+    <color name="success_stroke">#1F4633</color>
+    <color name="warn_fg">#FBBF24</color>
+    <color name="warn_bg">#2A2011</color>
+    <color name="warn_stroke">#6B5317</color>
+    <color name="danger">#FF3B30</color>
+    <color name="dot_neutral">#6B6B76</color>
+    <color name="scrim">#CC000000</color>
+    <color name="sheet_bg">#151518</color>
+    <color name="pill_neutral">#101014</color>
+
+    <!-- Frosted-glass overlays for badges and pills. -->
+    <color name="glass_green">#2634D399</color>
+    <color name="glass_neutral">#14FFFFFF</color>
+    <color name="glass_stroke">#26FFFFFF</color>
+</resources>

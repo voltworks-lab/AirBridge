@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Tablets / foldables (600dp+) -->
+    <dimen name="page_padding">24dp</dimen>
+    <dimen name="card_radius">20dp</dimen>
+    <dimen name="card_padding">20dp</dimen>
+    <dimen name="card_gap">16dp</dimen>
+    <dimen name="header_title_size">26sp</dimen>
+    <dimen name="qr_size">210dp</dimen>
+    <dimen name="content_max_width">780dp</dimen>
+</resources>
