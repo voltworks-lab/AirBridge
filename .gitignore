@@ -1,0 +1,18 @@
+# Build artifacts & caches
+**/bin/
+**/obj/
+**/.vs/
+**/.idea/
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/app/build/
+android/build/
+windows/publish/
+windows/release_build/
+*.user
+*.suo
+
+# Local archives & oversized binaries (publish via GitHub Releases instead)
+AirBridge-Full-Project.zip
+release/AirBridge-Standalone.exe
