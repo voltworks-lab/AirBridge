@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <AssemblyName>AirBridge</AssemblyName>
+    <RootNamespace>AirBridge.Windows</RootNamespace>
+    <Version>1.0.0</Version>
+    <ApplicationIcon>airbridge.ico</ApplicationIcon>
+    <Description>AirBridge - Resilient Android to Windows Wi-Fi Hotspot File Transfer</Description>
+  </PropertyGroup>
+
+</Project>
