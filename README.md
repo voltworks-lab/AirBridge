@@ -57,6 +57,9 @@ Prebuilt binaries live in [`release/`](release/):
 The Windows app and the Android app must be on the same Wi-Fi network or the same hotspot.
 
 ---
+<p align="center">
+  <img src="assets/demo.gif" alt="AirBridge sending a file from Windows to Android" width="720" />
+</p>
 
 ## Project Layout
 
