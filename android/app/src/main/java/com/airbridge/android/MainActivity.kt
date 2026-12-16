@@ -78,6 +78,7 @@ class MainActivity : AppCompatActivity() {
     private var connCheckRunning = false
     private var consecutiveConnFailures = 0
     private var lastConnOk: Boolean? = null
+    private var lastReverseProbeMs = 0L
     private var activeTransferJob: Job? = null
 
     @Volatile
@@ -213,6 +214,8 @@ class MainActivity : AppCompatActivity() {
             trustToken = lastPeerStore.load()?.token?.takeIf { it.isNotBlank() }
                 ?: LastPeerStore.newTrustToken()
         }
+        // Offer this token to PCs that authenticate to us, so they can trust us back.
+        server.trustOfferProvider = { client.trustToken }
 
         discovery = DeviceDiscoveryManager(
             context = this,
@@ -243,6 +246,27 @@ class MainActivity : AppCompatActivity() {
                         "Last contact: $who ($ip) • ${status.lowercase()}")
                 }
             }
+            maybeReverseConnect(ip, name)
+        }
+
+        server.onTrustForgotten = { ip ->
+            val peer = lastPeerStore.load()
+            if (peer != null && peer.host == ip) {
+                // The PC dropped this phone: forget it here too so it stops auto-reconnecting.
+                server.forgetPeer(ip, peer.name)
+                lastPeerStore.clear()
+                client.trustToken = LastPeerStore.newTrustToken()
+                runOnUiThread {
+                    binding.etWindowsHost.setText("")
+                    binding.etWindowsPin.setText("")
+                    binding.tvConnLatency.text = ""
+                    consecutiveConnFailures = 0
+                    lastConnOk = null
+                    updateConnectionUi(null, "No Windows PC selected",
+                        "The PC forgot this phone. Select it again and enter its PIN.")
+                }
+                appendLog("The Windows PC forgot this phone; saved connection cleared.")
+            }
         }
 
         applySettingsToUi()
@@ -252,6 +276,7 @@ class MainActivity : AppCompatActivity() {
         requestStartupPermissions()
 
         server.startWithFallback(appSettings.serverPort)
+        refreshPinLabels()
         installCancelHandler()
         if (server.isRunning) {
             // Keep a foreground service alive while the app is open so the PC can reach
@@ -420,7 +445,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun applySettingsToUi() {
-        binding.tvHeaderSubtitle.text = "${appSettings.deviceName} • DEVICE PIN: ${server.pin}"
+        refreshPinLabels()
         binding.etWindowsPort.setText(appSettings.serverPort.toString())
         binding.btnSettingsBattery.text =
             "Battery Exemption Settings (${BatteryOptimizationHelper.getOemShortName()})"
@@ -429,6 +454,14 @@ class MainActivity : AppCompatActivity() {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    /** The server PIN rotates on every (re)start; every label must show the same current one. */
+    private fun refreshPinLabels() {
+        val subtitle = "${appSettings.deviceName} • DEVICE PIN: ${server.pin}"
+        if (binding.tvHeaderSubtitle.text.toString() != subtitle) {
+            binding.tvHeaderSubtitle.text = subtitle
         }
     }
 
@@ -528,7 +561,18 @@ class MainActivity : AppCompatActivity() {
                 btnUse.setOnClickListener {
                     binding.etWindowsHost.setText(dev.ip)
                     binding.etWindowsPort.setText(dev.port.toString())
-                    lastPeerStore.save(dev.ip, dev.port, binding.etWindowsPin.text.toString().trim(), dev.name, client.trustToken)
+                    val pin = binding.etWindowsPin.text.toString().trim()
+                    lastPeerStore.save(dev.ip, dev.port, pin, dev.name, client.trustToken)
+                    if (dev.requirePin && pin.isEmpty()) {
+                        // Do not let the 15 s auto-check fire a PIN-less request at a PC
+                        // that needs one: ask for the PIN first.
+                        appendLog("Selected '${dev.name}' (${dev.ip}:${dev.port}). Enter the PIN shown on the Windows app.")
+                        updateConnectionUi(null, "Selected ${dev.name}",
+                            "${dev.ip}:${dev.port} - enter the PIN shown on Windows.")
+                        binding.etWindowsPin.requestFocus()
+                        Toast.makeText(this, "Enter the PIN shown on Windows", Toast.LENGTH_SHORT).show()
+                        return@setOnClickListener
+                    }
                     appendLog(
                         if (dev.requirePin) "Selected '${dev.name}' (${dev.ip}:${dev.port}). Enter PIN if prompted."
                         else "Selected '${dev.name}' (${dev.ip}:${dev.port}) — direct transfer ready."
@@ -942,6 +986,8 @@ class MainActivity : AppCompatActivity() {
             while (isActive) {
                 val snap = signalMonitor.readCurrentSignal()
                 val localIp = hotspotManager.findLocalHotspotOrLanIp() ?: "--"
+                // Keep the header in sync: the PIN rotates whenever the server restarts.
+                refreshPinLabels()
                 val pinLabel = if (appSettings.requirePin) "HOTSPOT PIN: ${server.pin}" else "Direct (No PIN)"
                 binding.tvSignalStatus.text = if (snap.isHotspotApMode) {
                     "Hotspot / Direct • IP: $localIp:${server.port} • $pinLabel"
@@ -963,9 +1009,35 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * The PC just proved it can reach us; try the reverse direction too. Uses the
+     * remembered PIN when there is one, otherwise only our trust token (an empty PIN
+     * never counts as an attempt). At most once per 20 s.
+     */
+    private fun maybeReverseConnect(ip: String, name: String) {
+        if (lastConnOk == true || connCheckRunning || isTransferring) return
+        val now = System.currentTimeMillis()
+        if (now - lastReverseProbeMs < 20_000) return
+        lastReverseProbeMs = now
+        lifecycleScope.launch {
+            // Give the PC a moment to store the trust offer from the response it just sent.
+            delay(2000)
+            if (lastConnOk == true || connCheckRunning || isTransferring) return@launch
+            // Never hijack a target the user picked for another device.
+            val current = binding.etWindowsHost.text.toString().trim()
+            if (current.isNotEmpty() && !current.equals(ip, ignoreCase = true)) return@launch
+            val peer = lastPeerStore.load()
+            if (peer != null && !peer.host.equals(ip, ignoreCase = true)) return@launch
+            binding.etWindowsHost.setText(ip)
+            binding.etWindowsPort.setText((peer?.port ?: 57890).toString())
+            binding.etWindowsPin.setText(peer?.pin.orEmpty())
+            appendLog("'${name.ifBlank { ip }}' connected to this phone; checking the reverse link automatically...")
+            verifyConnection(showToast = false)
+        }
+    }
+
     /** Real HTTP round-trip to the PC, so "connected" means verified rather than nearby. */
-    private fun verifyConnection(showToast: Boolean) {
-        if (connCheckRunning) return
+    private fun verifyConnection(showToast: Boolean) {        if (connCheckRunning) return
         val host = binding.etWindowsHost.text.toString().trim()
         val port = binding.etWindowsPort.text.toString().toIntOrNull()?.coerceIn(1, 65535) ?: 57890
         val pin = binding.etWindowsPin.text.toString().trim()
@@ -995,6 +1067,12 @@ class MainActivity : AppCompatActivity() {
                 val band = info.optString("band", "Wi-Fi")
                 discovery.registerPeerActivity(host, name, platform, port, band, "Connected")
                 lastPeerStore.save(host, port, pin, name, client.trustToken)
+                // The PC offered its token over this authenticated link: remember it so the
+                // PC can connect back to this phone without the rotating PIN.
+                client.trustOffer?.let { offer ->
+                    server.trustPeerToken(offer, name)
+                    client.trustOffer = null
+                }
                 updateConnectionUi(true, "Connected to $name", "$host:$port • $band • $ms ms")
                 binding.tvConnLatency.text = "$ms ms"
                 if (lastConnOk != true || showToast) {
@@ -1006,11 +1084,14 @@ class MainActivity : AppCompatActivity() {
                     Toast.makeText(this@MainActivity, "Connected to $name ✓", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
+                val code = Regex("HTTP (\\d{3})").find(e.message.orEmpty())?.groupValues?.get(1)
                 val msg = when {
-                    e.message?.contains("401") == true && pin.isEmpty() ->
+                    code == "401" && pin.isEmpty() ->
                         "PIN required — enter the 6-digit PIN shown on Windows."
-                    e.message?.contains("401") == true ->
-                        "PIN rejected — check the PIN shown on Windows."
+                    code == "401" ->
+                        "PIN rejected — it changes when the PC restarts. Enter the current PIN shown on Windows."
+                    code == "429" ->
+                        "PC temporarily locked after wrong PIN attempts. Wait a few minutes, then enter the current PIN."
                     else -> e.message ?: "Unreachable."
                 }
                 updateConnectionUi(false, "Not connected", "$host:$port • $msg")
@@ -1020,8 +1101,15 @@ class MainActivity : AppCompatActivity() {
                 }
                 lastConnOk = false
                 // Never auto-retry a rejected PIN: the PC locks out after 5 wrong attempts.
-                consecutiveConnFailures =
-                    if (e.message?.contains("401") == true) 2 else consecutiveConnFailures + 1
+                if (code == "401" || code == "429") {
+                    consecutiveConnFailures = 2
+                    if (code == "401" && pin.isNotEmpty()) {
+                        // Drop the rejected PIN so it can never be retried automatically.
+                        lastPeerStore.save(host, port, "", lastPeerStore.load()?.name ?: host, client.trustToken)
+                    }
+                } else {
+                    consecutiveConnFailures += 1
+                }
                 if (showToast) {
                     Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                 }
@@ -1079,7 +1167,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** Drops the remembered PC and revokes its trust token on the peer when reachable. */
+    /** Drops the remembered PC and revokes trust on both sides when the peer is reachable. */
     private fun forgetPeer() {
         val peer = lastPeerStore.load()
         if (peer != null && peer.token.isNotBlank()) {
@@ -1090,6 +1178,9 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        // Forget is mutual: also drop the PC from this phone's trust store, otherwise
+        // the PC could still connect back without the PIN.
+        server.forgetPeer(peer?.host.orEmpty(), peer?.name.orEmpty())
         lastPeerStore.clear()
         client.trustToken = LastPeerStore.newTrustToken()
         binding.etWindowsHost.setText("")

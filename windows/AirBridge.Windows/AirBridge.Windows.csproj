@@ -9,7 +9,7 @@
     <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
     <AssemblyName>AirBridge</AssemblyName>
     <RootNamespace>AirBridge.Windows</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>2.0.0</Version>
     <ApplicationIcon>airbridge.ico</ApplicationIcon>
     <Description>AirBridge - Resilient Android to Windows Wi-Fi Hotspot File Transfer</Description>
   </PropertyGroup>

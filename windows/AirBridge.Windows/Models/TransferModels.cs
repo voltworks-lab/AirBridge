@@ -161,6 +161,9 @@ public sealed class AppSettings
     // Tokens this PC's server accepts from phones that paired with it before.
     public List<string> TrustedPeerTokens { get; set; } = [];
 
+    // The token the remembered phone presents, so "Forget" can revoke it on both sides.
+    public string LastPeerRemoteToken { get; set; } = string.Empty;
+
     // When true the measured-best turbo values are applied and the fields are locked.
     public bool AutoTune { get; set; } = true;
 

@@ -51,6 +51,9 @@ public partial class MainWindow : Window
 
     private bool _linkCheckBusy;
     private int _consecutiveLinkFailures;
+    // The phone locks an IP out after 5 wrong PINs, so never retry a PIN it already rejected.
+    private string _lastRejectedPin = string.Empty;
+    private DateTimeOffset _pinLockedUntilUtc = DateTimeOffset.MinValue;
     private bool _lastPeerOk;
     private string _lastPeerName = string.Empty;
     private string _lastPeerBand = string.Empty;
@@ -60,6 +63,9 @@ public partial class MainWindow : Window
     private string _lastIncomingIp = string.Empty;
     private string _lastIncomingName = string.Empty;
     private DateTimeOffset? _lastIncomingUtc;
+    // Retry the reverse probe while the phone keeps contacting us, at most every 20 s:
+    // the phone may not have stored our trust offer on the first attempt.
+    private readonly Dictionary<string, DateTimeOffset> _reverseProbedAt = [];
 
     private const int MaxTrustedPeers = 16;
     private readonly object _trustLock = new();
@@ -123,6 +129,15 @@ public partial class MainWindow : Window
         _client.TrustToken = string.IsNullOrWhiteSpace(_settings.LastPeerTrustToken)
             ? NewTrustToken()
             : _settings.LastPeerTrustToken;
+        // Offer this token to phones that authenticate to us, so they can trust us back.
+        _server.TrustOfferProvider = () => _client.TrustToken;
+        // Remember the token the phone presents so "Forget" can remove it from our list too.
+        _server.PeerTokenSeen = token =>
+        {
+            if (string.Equals(_settings.LastPeerRemoteToken, token, StringComparison.Ordinal)) return;
+            _settings.LastPeerRemoteToken = token;
+            _settingsService.Save(_settings);
+        };
         _client.ProgressChanged += OnTransferProgress;
 
         _discovery = new DeviceDiscoveryService(() =>
@@ -156,6 +171,7 @@ public partial class MainWindow : Window
                 _lastIncomingName = string.IsNullOrWhiteSpace(name) ? "Phone" : name;
                 _lastIncomingUtc = DateTimeOffset.UtcNow;
                 RefreshConnectionStatus();
+                ScheduleReverseConnect(ip, _lastIncomingName);
             });
         };
 
@@ -193,7 +209,12 @@ public partial class MainWindow : Window
         // Editing the target should always allow an immediate retry.
         TxtPeerHost.TextChanged += (_, _) => _consecutiveLinkFailures = 0;
         TxtPeerPort.TextChanged += (_, _) => _consecutiveLinkFailures = 0;
-        TxtPeerPin.TextChanged += (_, _) => _consecutiveLinkFailures = 0;
+        TxtPeerPin.TextChanged += (_, _) =>
+        {
+            _consecutiveLinkFailures = 0;
+            // A new PIN deserves a fresh attempt; the server-side lockout itself is time based.
+            _lastRejectedPin = string.Empty;
+        };
 
         Loaded += MainWindow_Loaded;
     }
@@ -255,7 +276,11 @@ public partial class MainWindow : Window
         }
 
         RefreshConnectionStatus();
-        if (!string.IsNullOrWhiteSpace(TxtPeerHost.Text))
+        // Only auto-probe when we have something to authenticate with: a PIN-less check
+        // against a phone that requires a PIN counts as a failed attempt and feeds its lockout.
+        if (!string.IsNullOrWhiteSpace(TxtPeerHost.Text) &&
+            (!string.IsNullOrWhiteSpace(TxtPeerPin.Text) ||
+             !string.IsNullOrWhiteSpace(_settings.LastPeerTrustToken)))
         {
             _ = CheckLinkAsync(manual: false);
         }
@@ -445,12 +470,36 @@ public partial class MainWindow : Window
         SetConnection("Not verified yet", $"{host}:{port} • tap Check Link to test the phone.", muted);
     }
 
-    private async Task CheckLinkAsync(bool manual)
+    private async Task CheckLinkAsync(bool manual, string? pinOverride = null)
     {
         if (_linkCheckBusy || !_server.IsRunning) return;
         if (!TryReadPeerEndpoint(out string host, out int port, out string pin))
         {
             if (manual) AppendLog("Enter the phone IP or select an Active Device first.");
+            RefreshConnectionStatus();
+            return;
+        }
+
+        // Auto probes pass an empty PIN so a missing trust token can never burn an attempt.
+        string fieldPin = pin;
+        pin = pinOverride ?? pin;
+
+        var nowCheck = DateTimeOffset.UtcNow;
+        if (_pinLockedUntilUtc > nowCheck)
+        {
+            int wait = (int)Math.Ceiling((_pinLockedUntilUtc - nowCheck).TotalSeconds);
+            _lastPeerCheckUtc = nowCheck;
+            _lastPeerError = $"The phone locked this PC out after wrong PIN attempts. Wait {wait} s, then enter the current PIN from the phone.";
+            if (manual) AppendLog(_lastPeerError);
+            RefreshConnectionStatus();
+            return;
+        }
+
+        if (pin.Length > 0 && string.Equals(pin, _lastRejectedPin, StringComparison.Ordinal))
+        {
+            _lastPeerCheckUtc = nowCheck;
+            _lastPeerError = "That PIN was already rejected. Read the current PIN on the phone before retrying.";
+            if (manual) AppendLog(_lastPeerError);
             RefreshConnectionStatus();
             return;
         }
@@ -477,7 +526,25 @@ public partial class MainWindow : Window
             _lastPeerError = string.Empty;
             _lastPeerCheckUtc = DateTimeOffset.UtcNow;
 
-            PersistPeerTarget(host, port, pin);
+            // Remember the phone's token when it offers one: that lets the phone connect
+            // back to this PC without a PIN, in either direction.
+            if (_client.LastTrustOffer is { Length: >= 16 } offeredToken)
+            {
+                lock (_trustLock)
+                {
+                    if (!_settings.TrustedPeerTokens.Contains(offeredToken, StringComparer.Ordinal))
+                    {
+                        _settings.TrustedPeerTokens.Add(offeredToken);
+                        if (_settings.TrustedPeerTokens.Count > MaxTrustedPeers)
+                        {
+                            _settings.TrustedPeerTokens.RemoveAt(0);
+                        }
+                        _settingsService.Save(_settings);
+                    }
+                }
+            }
+
+            PersistPeerTarget(host, port, fieldPin);
             _discovery.RegisterPeerActivity(host, _lastPeerName, info.Platform, port, info.Band, "Connected");
             _consecutiveLinkFailures = 0;
             if (manual || !wasOk)
@@ -493,7 +560,17 @@ public partial class MainWindow : Window
             // A rejected PIN must not be retried in a loop: the phone locks out after 5 tries.
             bool authFailure = ex is System.Net.Http.HttpRequestException hre &&
                                hre.StatusCode == System.Net.HttpStatusCode.Unauthorized;
-            _consecutiveLinkFailures = authFailure ? 2 : _consecutiveLinkFailures + 1;
+            if (authFailure)
+            {
+                _lastRejectedPin = pin;
+            }
+            if (ex is PeerPinLockedOutException locked)
+            {
+                _pinLockedUntilUtc = DateTimeOffset.UtcNow.AddSeconds(locked.RetryAfterSeconds);
+            }
+            _consecutiveLinkFailures = authFailure || ex is PeerPinLockedOutException
+                ? 2
+                : _consecutiveLinkFailures + 1;
             if (manual || wasOk)
             {
                 AppendLog($"Link check failed: {_lastPeerError}");
@@ -513,12 +590,42 @@ public partial class MainWindow : Window
     private async void BtnForgetPeer_Click(object sender, RoutedEventArgs e)
     {
         string host = _settings.LastPeerHost;
+        // The remembered host can be empty after an earlier Forget while the phone still
+        // polls us; fall back to the address it last contacted us from.
+        if (string.IsNullOrWhiteSpace(host))
+        {
+            host = _lastIncomingIp;
+        }
         int port = _settings.LastPeerPort;
-        string oldToken = _settings.LastPeerTrustToken;
+        // Discovery knows the phone's current port even if its server had to move.
+        var discovered = _activeDevices.FirstOrDefault(d =>
+            string.Equals(d.IpAddress, host, StringComparison.OrdinalIgnoreCase));
+        if (discovered is not null)
+        {
+            port = discovered.Port;
+        }
+        string oldToken = _client.TrustToken;
+        if (string.IsNullOrWhiteSpace(oldToken))
+        {
+            oldToken = _settings.LastPeerTrustToken;
+        }
 
         if (!string.IsNullOrWhiteSpace(host) && !string.IsNullOrWhiteSpace(oldToken))
         {
             await _client.RevokeTrustAsync(host, port, oldToken, CancellationToken.None);
+        }
+
+        // Forget is mutual: also drop the phone's token (and its in-session IP trust)
+        // here, otherwise the phone could still connect back without a PIN.
+        _server.ForgetPeer(host);
+        lock (_trustLock)
+        {
+            if (!string.IsNullOrWhiteSpace(_settings.LastPeerRemoteToken))
+            {
+                _settings.TrustedPeerTokens.RemoveAll(t =>
+                    string.Equals(t, _settings.LastPeerRemoteToken, StringComparison.Ordinal));
+                _settings.LastPeerRemoteToken = string.Empty;
+            }
         }
 
         _settings.LastPeerHost = string.Empty;
@@ -610,13 +717,69 @@ public partial class MainWindow : Window
             _lastPeerOk = false;
             _lastPeerError = string.Empty;
             _consecutiveLinkFailures = 0;
-            PersistPeerTarget(dev.IpAddress, dev.Port, TxtPeerPin.Text.Trim());
+
+            // A PIN the phone already rejected only burns more attempts (5 → lockout).
+            if (string.Equals(TxtPeerPin.Text.Trim(), _lastRejectedPin, StringComparison.Ordinal))
+            {
+                TxtPeerPin.Clear();
+            }
+
+            string pin = TxtPeerPin.Text.Trim();
+            PersistPeerTarget(dev.IpAddress, dev.Port, pin);
+
+            if (dev.RequirePin && pin.Length == 0)
+            {
+                AppendLog($"Selected '{dev.DeviceName}' ({dev.IpAddress}:{dev.Port}). Enter the PIN shown on the phone, then tap Check Link.");
+                TxtPeerPin.Focus();
+                RefreshConnectionStatus();
+                return;
+            }
+
             AppendLog(dev.RequirePin
-                ? $"Selected '{dev.DeviceName}' ({dev.IpAddress}:{dev.Port}). Enter its PIN to send/pull."
+                ? $"Selected '{dev.DeviceName}' ({dev.IpAddress}:{dev.Port}). Checking the entered PIN..."
                 : $"Selected '{dev.DeviceName}' ({dev.IpAddress}:{dev.Port}) — ready for direct transfer (no PIN required).");
             RefreshConnectionStatus();
             _ = CheckLinkAsync(manual: true);
         }
+    }
+
+    /// <summary>
+    /// The phone proved it can reach this PC. Try the reverse direction too: the PC's token
+    /// is offered on every authenticated response, so once the phone stored it a PIN-less
+    /// probe connects back automatically. An empty PIN never counts as a failed attempt.
+    /// </summary>
+    private void ScheduleReverseConnect(string ip, string name)
+    {
+        if (_isTransferring || _lastPeerOk) return;
+        var now = DateTimeOffset.UtcNow;
+        if (_reverseProbedAt.TryGetValue(ip, out var lastProbe) &&
+            now - lastProbe < TimeSpan.FromSeconds(20))
+        {
+            return;
+        }
+        _reverseProbedAt[ip] = now;
+        // Never redirect a target the user picked for another device.
+        if (!string.IsNullOrWhiteSpace(TxtPeerHost.Text) &&
+            !string.Equals(TxtPeerHost.Text.Trim(), ip, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        _ = Task.Run(async () =>
+        {
+            // Give the phone time to process the trust offer from the response it just got.
+            await Task.Delay(2500);
+            await Dispatcher.BeginInvoke(async () =>
+            {
+                if (_isTransferring || _lastPeerOk || _linkCheckBusy) return;
+                var dev = _activeDevices.FirstOrDefault(d =>
+                    string.Equals(d.IpAddress, ip, StringComparison.OrdinalIgnoreCase));
+                TxtPeerHost.Text = ip;
+                TxtPeerPort.Text = (dev?.Port ?? 57890).ToString();
+                AppendLog($"'{name}' connected to this PC; checking the reverse link automatically...");
+                await CheckLinkAsync(manual: false, pinOverride: string.Empty);
+            });
+        });
     }
 
     private void RailTransfer_Click(object sender, RoutedEventArgs e)
@@ -1248,11 +1411,16 @@ public partial class MainWindow : Window
 
     private static string FormatTransferError(Exception ex, string pin)
     {
-        if (ex is System.Net.Http.HttpRequestException hre &&
-            hre.StatusCode == System.Net.HttpStatusCode.Unauthorized &&
-            string.IsNullOrWhiteSpace(pin))
+        if (ex is PeerPinLockedOutException locked)
         {
-            return "Remote phone requires a 6-digit PIN. Enter the PIN shown on your phone, or turn off 'Require 6-Digit Pairing PIN' in the phone's AirBridge Settings.";
+            return $"The phone locked this PC out after repeated wrong PIN attempts. Wait {locked.RetryAfterSeconds} s, then enter the current PIN shown on the phone.";
+        }
+        if (ex is System.Net.Http.HttpRequestException hre &&
+            hre.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+        {
+            return string.IsNullOrWhiteSpace(pin)
+                ? "Remote phone requires a 6-digit PIN. Enter the PIN shown on your phone, or turn off 'Require 6-Digit Pairing PIN' in the phone's AirBridge Settings."
+                : "The phone rejected that PIN. It changes whenever the phone's server restarts - read the current PIN on the phone.";
         }
         return ex.Message;
     }

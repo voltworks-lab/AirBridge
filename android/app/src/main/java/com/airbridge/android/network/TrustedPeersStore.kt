@@ -39,6 +39,14 @@ class TrustedPeersStore(context: Context) {
         }
     }
 
+    /** Removes every remembered token for a peer with this name (Forget on the phone). */
+    fun revokeByName(name: String) {
+        if (name.isBlank()) return
+        synchronized(lock) {
+            write(read().filterNot { it.second.equals(name, ignoreCase = true) })
+        }
+    }
+
     fun count(): Int = synchronized(lock) { read().size }
 
     private fun read(): List<Pair<String, String>> = try {

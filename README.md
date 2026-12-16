@@ -35,7 +35,7 @@ Prebuilt binaries live in [`release/`](release/):
 | File | Description |
 | --- | --- |
 | `AirBridge.exe` | Windows desktop app (framework-dependent, needs .NET 8) |
-| `app-debug.apk` | Android app, signed with the debug key (installable for testing) |
+| `AirBridge.apk` | Android app, signed with the debug key (installable for testing) |
 
 The Windows app and the Android app must be on the same Wi-Fi network or the same hotspot.
 
@@ -85,14 +85,14 @@ dotnet publish AirBridge.Windows\AirBridge.Windows.csproj -c Release -r win-x64 
 
 ### Android Only
 
-Open `android/` in **Android Studio** (JDK 17, Android SDK 35) or run via the Gradle wrapper:
+Open `android/` in **Android Studio** (JDK 17, Android SDK 35) or build with Gradle 8.13:
 
 ```powershell
 cd android
-.\gradlew.bat assembleDebug assembleRelease
+gradle assembleDebug assembleRelease
 ```
 
-> **Note on Android Release Signing:** `AirBridge-debug.apk` (`app-debug.apk`) is already signed with the Android debug key and can be installed directly for testing/personal release. For Google Play or public production distribution, sign `:app:assembleRelease` (`AirBridge-release-unsigned.apk`) with your own release keystore via Android Studio (**Build → Generate Signed App Bundle / APK**) or `apksigner`.
+> **Note on Android Release Signing:** `AirBridge.apk` is already signed with the Android debug key and can be installed directly for testing/personal release. For Google Play or public production distribution, sign `:app:assembleRelease` (`AirBridge-release-unsigned.apk`) with your own release keystore via Android Studio (**Build → Generate Signed App Bundle / APK**) or `apksigner`.
 
 ---
 

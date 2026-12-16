@@ -38,6 +38,7 @@ internal static class Program
         await RunAsync("4-stream parallel upload & range download (10 MB) integrity", TestParallelUploadAndDownloadAsync);
         await RunAsync("Server rejects invalid PIN with 401 Unauthorized", TestPinAuthRejectionAsync);
         await RunAsync("Trust token survives PIN rotation and can be revoked", TestTrustTokenSurvivesPinRotationAsync);
+        await RunAsync("Trust offer is returned and trust-only probes never trigger a lockout", TestTrustOfferAndPinFreeProbeAsync);
         await RunAsync("Trusted IP is revoked when the server restarts with a new PIN", TestTrustRevokedOnRestartAsync);
         await RunAsync("Repeated invalid PIN attempts are throttled with 429", TestPinLockoutAsync);
         await RunAsync("Chunked upload rejects incomplete and out-of-bounds data", TestChunkedUploadValidationAsync);
@@ -529,6 +530,56 @@ internal static class Program
                 using var res = await http.SendAsync(req);
                 Assert((int)res.StatusCode == 401,
                     $"Revoked token must be rejected, got {(int)res.StatusCode}");
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, true);
+        }
+    }
+
+    private static async Task TestTrustOfferAndPinFreeProbeAsync()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), "AirBridgeTrustOffer_" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var stored = new List<string>();
+            using var server = new TransferServerService(tempRoot) { RequirePin = true };
+            server.IsTrustedToken = token => stored.Contains(token);
+            server.PersistTrustToken = (token, _) => { if (!stored.Contains(token)) stored.Add(token); };
+            server.TrustOfferProvider = () => "offer0123456789abcdef0123456789ab";
+            server.Start(port: 0, pin: "111111");
+            using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(10) };
+
+            // An authenticated peer gets this PC's token offered in the response.
+            using (var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{server.Port}/api/info"))
+            {
+                req.Headers.Add("X-AirBridge-Pin", "111111");
+                using var res = await http.SendAsync(req);
+                Assert((int)res.StatusCode == 200, $"PIN request should succeed, got {(int)res.StatusCode}");
+                Assert(res.Headers.TryGetValues("X-AirBridge-Trust-Offer", out var offers) &&
+                       offers.First() == "offer0123456789abcdef0123456789ab",
+                    "Authenticated /api/info must carry the trust offer header");
+            }
+
+            // Trust-only probes with an empty PIN must not count as failed attempts:
+            // more than MAX_PIN_FAILURES of them still may not produce a 429 lockout.
+            // Restart first: a successful PIN also trusts the caller's IP for this run.
+            server.Start(port: 0, pin: "222222");
+            for (int i = 0; i < 6; i++)
+            {
+                using var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{server.Port}/api/info");
+                req.Headers.Add("X-AirBridge-Trust", "unknown-token-0123456789abcdef");
+                using var res = await http.SendAsync(req);
+                Assert((int)res.StatusCode == 401, $"Probe {i + 1} should be 401, got {(int)res.StatusCode}");
+            }
+
+            using (var req = new HttpRequestMessage(HttpMethod.Get, $"http://127.0.0.1:{server.Port}/api/info"))
+            {
+                req.Headers.Add("X-AirBridge-Pin", "222222");
+                using var res = await http.SendAsync(req);
+                Assert((int)res.StatusCode == 200,
+                    $"The real PIN must still work after trust probes, got {(int)res.StatusCode}");
             }
         }
         finally

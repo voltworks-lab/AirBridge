@@ -77,6 +77,15 @@ public sealed class TransferServerService : IDisposable
     /// <summary>Removes a token when the user forgets the peer.</summary>
     public Action<string>? RevokeTrustToken { get; set; }
 
+    /// <summary>
+    /// This PC's own token, offered to peers that authenticated successfully. A phone that
+    /// stores it can let this PC reconnect without the phone's rotating PIN.
+    /// </summary>
+    public Func<string>? TrustOfferProvider { get; set; }
+
+    /// <summary>Reports the token a peer presented, so Forget can remove it from our list.</summary>
+    public Action<string>? PeerTokenSeen { get; set; }
+
     public event Action<TransferProgressEvent>? ProgressChanged;
     public event Action<string>? LogMessage;
     public event Action<string, string, string, string>? PeerActivityDetected;
@@ -429,6 +438,14 @@ public sealed class TransferServerService : IDisposable
 
     public IReadOnlyCollection<SharedFileEntry> GetSharedFiles() => _sharedFiles.Values.ToArray();
 
+    /// <summary>Drops a forgotten peer's in-session IP trust and lockout state.</summary>
+    public void ForgetPeer(string ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip)) return;
+        _trustedIps.TryRemove(ip, out _);
+        ClearPinFailures(ip);
+    }
+
     public SharedFileEntry AddSharedFile(string filePath)
     {
         var fi = new FileInfo(filePath);
@@ -689,7 +706,12 @@ public sealed class TransferServerService : IDisposable
 
                         if (!pinOk)
                         {
-                            RegisterPinFailure(remoteIp);
+                            // Only an actual PIN guess counts toward the lockout. Trust-only
+                            // probes (empty PIN) must never lock a peer out.
+                            if (suppliedPin.Length > 0)
+                            {
+                                RegisterPinFailure(remoteIp);
+                            }
                             await WriteJsonAsync(stream, 401, "Unauthorized", new { error = "Invalid PIN" }, ct, keepAlive: !closeAfter);
                             if (closeAfter) break;
                             continue;
@@ -719,6 +741,11 @@ public sealed class TransferServerService : IDisposable
 
                     string peerName = headers.TryGetValue("X-Device-Name", out var dn) ? dn : string.Empty;
                     string peerPlatform = headers.TryGetValue("X-Device-Platform", out var dp) ? dp : (headers.ContainsKey("User-Agent") ? "Phone Browser" : "Mobile");
+                    // Remember which token this peer uses so "Forget" can drop it from our list.
+                    if (suppliedTrust.Length >= 16 && (pinOk || trustOk || isTrusted))
+                    {
+                        PeerTokenSeen?.Invoke(suppliedTrust);
+                    }
                     PeerActivityDetected?.Invoke(remoteIp, peerName, peerPlatform, path.Contains("upload") || path.Contains("files/") ? "Active" : "Paired");
 
                     if (method == "GET" && path == "/api/info")
@@ -733,7 +760,13 @@ public sealed class TransferServerService : IDisposable
                             Band = t.Band,
                             SignalQuality = t.SignalQuality
                         };
-                        await WriteJsonAsync(stream, 200, "OK", info, ct, keepAlive: !closeAfter);
+                        // The peer just proved it can reach this PC; offer our token so it can
+                        // trust us back and let this PC connect to it without its PIN.
+                        string offer = TrustOfferProvider?.Invoke() ?? string.Empty;
+                        string offerHeader = string.IsNullOrWhiteSpace(offer)
+                            ? string.Empty
+                            : $"X-AirBridge-Trust-Offer: {offer}\r\n";
+                        await WriteJsonAsync(stream, 200, "OK", info, ct, keepAlive: !closeAfter, extraHeaders: offerHeader);
                     }
                     else if (method == "POST" && path == "/api/pair")
                     {
@@ -1869,16 +1902,16 @@ public sealed class TransferServerService : IDisposable
         return (path, query);
     }
 
-    private static async Task WriteJsonAsync(NetworkStream stream, int code, string reason, object payload, CancellationToken ct, bool keepAlive = true)
+    private static async Task WriteJsonAsync(NetworkStream stream, int code, string reason, object payload, CancellationToken ct, bool keepAlive = true, string extraHeaders = "")
     {
         byte[] json = JsonSerializer.SerializeToUtf8Bytes(payload);
-        await WriteResponseAsync(stream, code, reason, "application/json; charset=utf-8", json, ct, keepAlive);
+        await WriteResponseAsync(stream, code, reason, "application/json; charset=utf-8", json, ct, keepAlive, extraHeaders);
     }
 
-    private static async Task WriteResponseAsync(NetworkStream stream, int code, string reason, string contentType, byte[] body, CancellationToken ct, bool keepAlive = false)
+    private static async Task WriteResponseAsync(NetworkStream stream, int code, string reason, string contentType, byte[] body, CancellationToken ct, bool keepAlive = false, string extraHeaders = "")
     {
         string conn = keepAlive ? "keep-alive" : "close";
-        string header = $"HTTP/1.1 {code} {reason}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: {conn}\r\n\r\n";
+        string header = $"HTTP/1.1 {code} {reason}\r\nContent-Type: {contentType}\r\nContent-Length: {body.Length}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n{extraHeaders}Connection: {conn}\r\n\r\n";
         byte[] headerBytes = Encoding.ASCII.GetBytes(header);
         await stream.WriteAsync(headerBytes, ct);
         await stream.WriteAsync(body, ct);

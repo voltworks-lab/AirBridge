@@ -22,6 +22,9 @@ public sealed class TransferClientService : IDisposable
     /// <summary>Long-lived token that lets reconnects skip the rotating PIN.</summary>
     public string TrustToken { get; set; } = string.Empty;
 
+    /// <summary>Token the peer offered after authenticating us, so we can trust it back.</summary>
+    public string LastTrustOffer { get; private set; } = string.Empty;
+
     private readonly TransferPauseGate _pauseGate = new();
 
     public bool IsPaused => _pauseGate.IsPaused;
@@ -227,7 +230,16 @@ public sealed class TransferClientService : IDisposable
         try
         {
             using var res = await _http.SendAsync(req, ct);
+            if ((int)res.StatusCode == 429)
+            {
+                throw await CreatePinLockoutAsync(res, ct);
+            }
             res.EnsureSuccessStatusCode();
+            if (res.Headers.TryGetValues("X-AirBridge-Trust-Offer", out var offers))
+            {
+                string? offer = offers.FirstOrDefault();
+                if (!string.IsNullOrWhiteSpace(offer)) LastTrustOffer = offer;
+            }
             string json = await res.Content.ReadAsStringAsync(ct);
             return JsonSerializer.Deserialize<PeerInfoResponse>(json) ?? new PeerInfoResponse();
         }
@@ -235,6 +247,30 @@ public sealed class TransferClientService : IDisposable
         {
             throw new TimeoutException($"Timed out connecting to {host}:{port}. Check that AirBridge is open on your phone and Phone IP / PIN match.");
         }
+    }
+
+    /// <summary>
+    /// A locked-out peer answers 429 with {"error": "...", "retryAfter": seconds}. Surface the
+    /// wait so callers can stop retrying instead of hammering the phone with more PIN attempts.
+    /// </summary>
+    private static async Task<PeerPinLockedOutException> CreatePinLockoutAsync(HttpResponseMessage res, CancellationToken ct)
+    {
+        int retryAfter = 30;
+        try
+        {
+            string body = await res.Content.ReadAsStringAsync(ct);
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("retryAfter", out var el) &&
+                el.TryGetInt32(out int seconds) && seconds > 0)
+            {
+                retryAfter = seconds;
+            }
+        }
+        catch
+        {
+            // Best effort: keep the shortest lockout if the body is not the expected JSON.
+        }
+        return new PeerPinLockedOutException(retryAfter);
     }
 
     public async Task<List<SharedFileEntry>> ListRemoteFilesAsync(string host, int port, string pin, CancellationToken ct)
@@ -877,4 +913,14 @@ public sealed class TransferClientService : IDisposable
             }
         }
     }
+}
+
+/// <summary>
+/// The peer temporarily refused requests because this IP failed the PIN too many times.
+/// <see cref="RetryAfterSeconds"/> is the wait the phone reported.
+/// </summary>
+public sealed class PeerPinLockedOutException(int retryAfterSeconds)
+    : Exception($"Too many invalid PIN attempts; the phone is locked for {retryAfterSeconds} s.")
+{
+    public int RetryAfterSeconds { get; } = retryAfterSeconds;
 }

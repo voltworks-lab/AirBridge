@@ -238,7 +238,30 @@ class HttpTransferServer(
 
     var onPeerActivity: ((ip: String, name: String, platform: String, status: String) -> Unit)? = null
 
-    fun start(listenPort: Int = 57890, customPin: String? = null) {
+    /** Called when a trusted PC asks us to forget it, so the app can drop its saved peer. */
+    var onTrustForgotten: ((ip: String) -> Unit)? = null
+
+    /** This phone's own token, offered to PCs that authenticated, so they can trust us back. */
+    var trustOfferProvider: (() -> String?)? = null
+
+    /**
+     * Stores a PC token offered over an authenticated connection, so that PC can
+     * reconnect to this phone without the rotating PIN.
+     */
+    fun trustPeerToken(token: String, name: String) {
+        if (token.length >= TrustedPeersStore.MIN_TOKEN_LENGTH) {
+            trustedPeers.trust(token, name)
+        }
+    }
+
+    /** Drops a forgotten PC from this phone's IP trust, lockout state and token store. */
+    fun forgetPeer(host: String, name: String) {
+        if (host.isNotBlank()) {
+            trustedIps.remove(host)
+            synchronized(pinAttemptLock) { pinAttempts.remove(host) }
+        }
+        trustedPeers.revokeByName(name)
+    }    fun start(listenPort: Int = 57890, customPin: String? = null) {
         stop()
         pin = customPin?.takeIf { it.isNotBlank() } ?: generatePin()
         serverSocket = ServerSocket().apply {
@@ -502,7 +525,9 @@ class HttpTransferServer(
                     }
 
                     if (!pinOk) {
-                        recordPinFailure(remoteIp)
+                        // Only an actual PIN guess counts toward the lockout. Trust-only
+                        // probes (empty PIN) must never lock a PC out.
+                        if (suppliedPin.isNotEmpty()) recordPinFailure(remoteIp)
                         writeJson(output, 401, "Unauthorized", JSONObject().put("error", "Invalid PIN"), keepAlive = !closeAfter)
                         if (closeAfter) return
                         continue
@@ -524,6 +549,7 @@ class HttpTransferServer(
                 val forgetTrust = headers["x-airbridge-forget-trust"].orEmpty()
                 if (forgetTrust.isNotEmpty() && (pinOk || trustOk || isTrusted)) {
                     trustedPeers.revoke(forgetTrust)
+                    onTrustForgotten?.invoke(remoteIp)
                 }
 
                 onPeerActivity?.invoke(
@@ -542,7 +568,11 @@ class HttpTransferServer(
                             .put("version", 1)
                             .put("band", SignalMonitor(context).readCurrentSignal().band)
                             .put("signalQuality", 100)
-                        writeJson(output, 200, "OK", info, keepAlive = !closeAfter)
+                        // The PC proved it can reach us; offer our token so it can trust us
+                        // back and let us connect to it without its PIN.
+                        val offer = trustOfferProvider?.invoke().orEmpty()
+                        val offerHeader = if (offer.isNotBlank()) "X-AirBridge-Trust-Offer: $offer\r\n" else ""
+                        writeJson(output, 200, "OK", info, keepAlive = !closeAfter, extraHeaders = offerHeader)
                     }
 
                     method == "POST" && path == "/api/pair" -> {
@@ -1489,10 +1519,10 @@ class HttpTransferServer(
         }
     }
 
-    private fun writeJson(output: OutputStream, code: Int, reason: String, obj: JSONObject, keepAlive: Boolean = true) {
+    private fun writeJson(output: OutputStream, code: Int, reason: String, obj: JSONObject, keepAlive: Boolean = true, extraHeaders: String = "") {
         val bytes = obj.toString().toByteArray(Charsets.UTF_8)
         val conn = if (keepAlive) "keep-alive" else "close"
-        val header = "HTTP/1.1 $code $reason\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: $conn\r\n\r\n"
+        val header = "HTTP/1.1 $code $reason\r\nContent-Type: application/json\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n${extraHeaders}Connection: $conn\r\n\r\n"
         output.write(header.toByteArray(Charsets.US_ASCII))
         output.write(bytes)
         output.flush()

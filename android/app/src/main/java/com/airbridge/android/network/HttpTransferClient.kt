@@ -68,6 +68,9 @@ class HttpTransferClient(
     @Volatile
     var trustToken: String? = null
 
+    /** Token the peer offered after authenticating us, so it can connect back without our PIN. */
+    var trustOffer: String? = null
+
     @Volatile
     private var cancelled = false
 
@@ -145,6 +148,9 @@ class HttpTransferClient(
         try {
             val code = conn.responseCode
             if (code !in 200..299) error("Pair failed with HTTP $code")
+            conn.getHeaderField("X-AirBridge-Trust-Offer")
+                ?.takeIf { it.isNotBlank() }
+                ?.let { trustOffer = it }
             JSONObject(conn.inputStream.bufferedReader().readText())
         } finally {
             conn.disconnect()
