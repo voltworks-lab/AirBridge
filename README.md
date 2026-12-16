@@ -12,7 +12,19 @@
   Windows 10/11 &nbsp;·&nbsp; Android 8.0+ (API 26) &nbsp;·&nbsp; MIT License
 </p>
 
+<p align="center">
+  <a href="https://github.com/voltworks-lab/AirBridge/releases/latest"><b>⬇ Download the latest release</b></a>
+</p>
+
 AirBridge is a local Wi-Fi / Hotspot file-transfer suite engineered for high throughput, seamless hotspot transfers, and resilience against mobile/desktop OS network restrictions.
+
+## Screenshots
+
+| Windows | Android |
+| :---: | :---: |
+| <img src="assets/screenshots/windows-connected.png" width="480" alt="AirBridge for Windows - connected to the phone"> | <img src="assets/screenshots/android-home.png" width="240" alt="AirBridge for Android - home"> |
+| <img src="assets/screenshots/windows-transfer.png" width="480" alt="Windows transfer queue and protocol log"> | <img src="assets/screenshots/android-connect.png" width="240" alt="Android connection details and transfer log"> |
+| <img src="assets/screenshots/windows-theme.png" width="480" alt="Windows theme personalization"> | |
 
 ## Key Features
 
