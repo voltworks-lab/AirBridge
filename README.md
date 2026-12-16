@@ -19,7 +19,7 @@
 AirBridge is a local Wi-Fi / Hotspot file-transfer suite engineered for high throughput, seamless hotspot transfers, and resilience against mobile/desktop OS network restrictions.
 ## Quick Start
 
-1. **Windows:** download `AirBridge.exe` and run it.
+1. **Windows:** download `AirBridge.exe` and run it.(requires the .NET 8 Desktop Runtime)
 2. **Android:** install `AirBridge.apk` on your phone.
 3. Put both on the same Wi-Fi/hotspot, enter the 6-digit PIN shown on the other device, and transfer.
 
